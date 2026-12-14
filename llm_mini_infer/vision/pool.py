@@ -30,6 +30,7 @@ import contextlib
 import faulthandler
 import logging
 import os
+import re
 import signal
 import time
 from collections.abc import Callable
@@ -71,6 +72,16 @@ _TAG = (1 << (63 - _JID_BITS)) - 1
 def job_deadline_s(max_source_pixels: int) -> float:
     """Seconds a worker may hold one job before the launcher kills it."""
     return max(JOB_DEADLINE_MIN_S, JOB_DEADLINE_MARGIN * JOB_NS_PER_PIXEL * max_source_pixels / 1e9)
+
+
+_ADDRESS = re.compile(r"<([^<>]*?) at 0x[0-9a-fA-F]+>")  # a repr's address: `<_io.BytesIO object at 0x7f...>`
+
+
+def client_error(exc: Exception) -> str:
+    """The 400 text for a decode failure: the exception's type and message, with the address taken out of any repr in
+    it (`<_io.BytesIO object>`), so the same bytes read the same on every worker."""
+    text = _ADDRESS.sub(r"<\1>", str(exc))
+    return f"{type(exc).__name__}: {text}"[:500]
 
 
 class Job(msgspec.Struct, array_like=True, gc=False):
@@ -270,7 +281,7 @@ def worker_main(model_dir: str, min_pixels: int | None, max_pixels: int | None, 
             reply.transposed = out is not size
             reply.decode_ns, reply.write_ns = t1 - t0, time.perf_counter_ns() - t1
         except Exception as exc:  # a corrupt image: the client answers 400
-            reply.error = f"{type(exc).__name__}: {exc}"[:500]
+            reply.error = client_error(exc)
         if state is not None:  # its pixels are written: a death from here on re-sends it (the same pixels again)
             state.finish(index)
         sock.send_multipart([ident, enc.encode(reply)], copy=False)
